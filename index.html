@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
   <title>KrishiSync — National Geo-Intelligent Harvest & Procurement Portal | Government of India</title>
 
   <!-- Official Institutional & Multilingual Indian Script Fonts -->
@@ -1312,9 +1313,11 @@
         <div class="flex items-center justify-between pt-2 border-t border-govBorder">
           <span class="font-bold text-slate-600">Speed:</span>
           <div class="flex items-center gap-1">
-            <button onclick="setVoiceRate(0.75)" id="vrate-0.75" class="vrate-btn px-2 py-0.5 rounded border border-govBorder bg-white font-bold text-govNavy">0.75x</button>
-            <button onclick="setVoiceRate(1)" id="vrate-1" class="vrate-btn px-2 py-0.5 rounded border border-govNavy bg-govNavy font-bold text-white">1.0x</button>
-            <button onclick="setVoiceRate(1.25)" id="vrate-1.25" class="vrate-btn px-2 py-0.5 rounded border border-govBorder bg-white font-bold text-govNavy">1.25x</button>
+            <button onclick="setVoiceRate(0.85)" id="vrate-0.85" class="vrate-btn px-2 py-0.5 rounded border border-govBorder bg-white font-bold text-govNavy">0.85x</button>
+            <button onclick="setVoiceRate(1)" id="vrate-1" class="vrate-btn px-2 py-0.5 rounded border border-govBorder bg-white font-bold text-govNavy">1.0x</button>
+            <button onclick="setVoiceRate(1.15)" id="vrate-1.15" class="vrate-btn px-2 py-0.5 rounded border border-govNavy bg-govNavy font-bold text-white">1.15x</button>
+            <button onclick="setVoiceRate(1.35)" id="vrate-1.35" class="vrate-btn px-2 py-0.5 rounded border border-govBorder bg-white font-bold text-govNavy">1.35x</button>
+            <button onclick="setVoiceRate(1.5)" id="vrate-1.5" class="vrate-btn px-2 py-0.5 rounded border border-govBorder bg-white font-bold text-govNavy">1.5x</button>
           </div>
         </div>
       </div>
@@ -1558,7 +1561,7 @@
       const moist = Math.max(15, Math.min(58, st.moist + ((seed % 9) - 4)));
       const lgdDist = (st.lgd * 18) + (seed % 29);
 
-      state.computed = { harvestRange, isoStart, daysLeft, readiness, mandis, bestMandi: mandis[0], totalYield, estRevenue, st, seed, moist, lgdDist };
+      state.computed = { harvestRange, startH, endH, isoStart, daysLeft, readiness, mandis, bestMandi: mandis[0], totalYield, estRevenue, st, seed, moist, lgdDist };
 
       const locText = `${state.selectedDistrict}, ${state.selectedState}`;
       document.getElementById('header-loc-name').textContent = locText;
@@ -1706,16 +1709,33 @@
     // =========================================================================
     let activeVoiceTopic = 'full';
 
+    const LANG_KEYWORDS = {
+      'en-IN': ['indian', 'india', 'en-in', 'english'],
+      'hi-IN': ['hindi', 'हिन्दी', 'हिंदी', 'swara', 'madhur', 'hemant', 'kalpana'],
+      'ml-IN': ['malayalam', 'മലയാളം', 'sobhana', 'midhun'],
+      'ta-IN': ['tamil', 'தமிழ்', 'pallavi', 'valluvar'],
+      'te-IN': ['telugu', 'తెలుగు', 'shruti', 'mohan'],
+      'mr-IN': ['marathi', 'मराठी', 'aarohi', 'manohar'],
+      'kn-IN': ['kannada', 'ಕನ್ನಡ', 'sapna', 'gagan'],
+      'pa-IN': ['punjabi', 'ਪੰਜਾਬੀ', 'gurmukhi']
+    };
+
     const KrishiVoiceEngine = {
       voices: [],
       mode: 'auto',
-      rate: 1,
+      rate: 1.15,
       chunks: [],
       currentIdx: 0,
       isPlaying: false,
       isPaused: false,
       activeAudio: null,
+      preloadedChunkIdx: -1,
+      preloadedAudio: null,
       keepAliveTimer: null,
+      chunkTimeoutTimer: null,
+      nextChunkTimer: null,
+      playSessionId: 0,
+      preferredCloudEndpoint: 0,
       activeTierLabel: 'Auto-detecting...',
 
       init() {
@@ -1730,11 +1750,34 @@
         this.updateEnginePill();
       },
 
+      refreshVoices() {
+        if ('speechSynthesis' in window) {
+          const fresh = window.speechSynthesis.getVoices() || [];
+          if (fresh.length) this.voices = fresh;
+        }
+      },
+
       findMatchingNativeVoice(langCode) {
-        const prefix = langCode.split('-')[0].toLowerCase();
-        return this.voices.find(v => v.lang.toLowerCase() === langCode.toLowerCase()) ||
-               this.voices.find(v => v.lang.toLowerCase().startsWith(prefix + '-') || v.lang.toLowerCase() === prefix) ||
-               null;
+        this.refreshVoices();
+        if (!this.voices.length) return null;
+        const targetNorm = langCode.replace(/_/g, '-').toLowerCase();
+        const prefix = targetNorm.split('-')[0];
+        const keywords = LANG_KEYWORDS[langCode] || [prefix];
+
+        const matches = this.voices.filter(v => {
+          const vLang = (v.lang || '').replace(/_/g, '-').toLowerCase();
+          const vName = (v.name || '').toLowerCase();
+          if (vLang === targetNorm || vLang === prefix || vLang.startsWith(prefix + '-')) return true;
+          // For regional Indian scripts, also match voice names when OS reports generic lang tags
+          if (prefix !== 'en' && keywords.some(kw => vName.includes(kw))) return true;
+          return false;
+        });
+
+        if (!matches.length) return null;
+        // Prefer natural / online / Google / Microsoft voices
+        return matches.find(v => /natural|online|google/i.test(v.name)) ||
+               matches.find(v => (v.lang || '').replace(/_/g, '-').toLowerCase() === targetNorm) ||
+               matches[0];
       },
 
       updateEnginePill() {
@@ -1744,31 +1787,48 @@
         if (this.mode === 'cloud') {
           this.activeTierLabel = `Cloud Regional Audio (${state.lang})`;
         } else if (this.mode === 'native') {
-          this.activeTierLabel = nativeV ? `Device Native: ${nativeV.name}` : `No Native Voice for ${state.lang} (Will use Cloud/Fallback)`;
+          this.activeTierLabel = nativeV ? `Device Native: ${nativeV.name}` : `No Native Voice for ${state.lang} (Using Cloud/Phonetic)`;
         } else {
           this.activeTierLabel = nativeV ? `Auto → Native: ${nativeV.name}` : `Auto → Cloud Regional Audio (${state.lang})`;
         }
         pill.textContent = `Active Engine: ${this.activeTierLabel}`;
       },
 
-      chunkText(text, maxLen = 155) {
-        const rawSentences = text.split(/(?<=[।.!?])\s+/).filter(Boolean);
+      // Keep chunks compact (<= 85 chars & <= 480 encoded bytes) so Indic UTF-8
+      // scripts never exceed Cloud TTS URL length limits.
+      chunkText(text, maxChars = 85, maxEncodedBytes = 480) {
+        const rawSentences = String(text || '').split(/(?<=[।.!?])\s+/).filter(Boolean);
         const out = [];
-        for (const s of rawSentences) {
-          if (s.length <= maxLen) { out.push(s.trim()); continue; }
-          const words = s.split(/\s+/);
+        const pushSplit = (segment) => {
+          const words = segment.trim().split(/\s+/).filter(Boolean);
           let buf = '';
           for (const w of words) {
-            if ((buf + ' ' + w).trim().length > maxLen) {
-              if (buf) out.push(buf.trim());
+            const candidate = buf ? `${buf} ${w}` : w;
+            if (buf && (candidate.length > maxChars || encodeURIComponent(candidate).length > maxEncodedBytes)) {
+              out.push(buf.trim());
               buf = w;
             } else {
-              buf = (buf + ' ' + w).trim();
+              buf = candidate;
             }
           }
-          if (buf) out.push(buf.trim());
+          if (buf.trim()) out.push(buf.trim());
+        };
+
+        for (const s of rawSentences) {
+          if (s.length <= maxChars && encodeURIComponent(s).length <= maxEncodedBytes) {
+            out.push(s.trim());
+            continue;
+          }
+          const clauses = s.split(/(?<=[,;:])\s+/).filter(Boolean);
+          for (const cl of clauses) {
+            if (cl.length <= maxChars && encodeURIComponent(cl).length <= maxEncodedBytes) {
+              out.push(cl.trim());
+            } else {
+              pushSplit(cl);
+            }
+          }
         }
-        return out.length ? out : [text.slice(0, maxLen)];
+        return out.length ? out : [String(text || '').slice(0, maxChars)];
       },
 
       renderKaraokeTranscript(chunks, activeIdx = -1) {
@@ -1786,14 +1846,48 @@
         if (wf) wf.classList.toggle('speaking', speaking);
       },
 
+      clearTimers() {
+        if (this.keepAliveTimer) { clearInterval(this.keepAliveTimer); this.keepAliveTimer = null; }
+        if (this.chunkTimeoutTimer) { clearTimeout(this.chunkTimeoutTimer); this.chunkTimeoutTimer = null; }
+        if (this.nextChunkTimer) { clearTimeout(this.nextChunkTimer); this.nextChunkTimer = null; }
+      },
+
+      cleanupActiveAudio() {
+        if (this.activeAudio) {
+          const oldAudio = this.activeAudio;
+          this.activeAudio = null;
+          // Detach listeners BEFORE stopping so stale error events never fire
+          oldAudio.onended = null;
+          oldAudio.onerror = null;
+          oldAudio.onplaying = null;
+          oldAudio.onloadedmetadata = null;
+          try {
+            oldAudio.pause();
+            oldAudio.removeAttribute('src');
+            oldAudio.load();
+          } catch (e) {}
+        }
+        if (this.preloadedAudio) {
+          const pre = this.preloadedAudio;
+          this.preloadedAudio = null;
+          this.preloadedChunkIdx = -1;
+          pre.onerror = null;
+          try {
+            pre.pause();
+            pre.removeAttribute('src');
+            pre.load();
+          } catch (e) {}
+        }
+      },
+
       stop() {
+        this.playSessionId += 1;
         this.isPlaying = false;
         this.isPaused = false;
-        if (this.keepAliveTimer) { clearInterval(this.keepAliveTimer); this.keepAliveTimer = null; }
-        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-        if (this.activeAudio) {
-          try { this.activeAudio.pause(); this.activeAudio.src = ''; } catch (e) {}
-          this.activeAudio = null;
+        this.clearTimers();
+        this.cleanupActiveAudio();
+        if ('speechSynthesis' in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+          window.speechSynthesis.cancel();
         }
         this.renderKaraokeTranscript(this.chunks, -1);
         this.setStatus('Stopped', false);
@@ -1802,18 +1896,34 @@
       togglePause() {
         if (!this.isPlaying) return;
         if (this.activeAudio) {
-          if (this.isPaused) { this.activeAudio.play(); this.isPaused = false; this.setStatus('Speaking (Cloud)...', true); }
-          else { this.activeAudio.pause(); this.isPaused = true; this.setStatus('Paused', false); }
+          if (this.isPaused) {
+            this.activeAudio.play().catch(() => {});
+            this.isPaused = false;
+            this.setStatus('Speaking (Cloud)...', true);
+          } else {
+            this.activeAudio.pause();
+            this.isPaused = true;
+            this.setStatus('Paused', false);
+          }
         } else if ('speechSynthesis' in window) {
-          if (this.isPaused) { window.speechSynthesis.resume(); this.isPaused = false; this.setStatus('Speaking (Native)...', true); }
-          else { window.speechSynthesis.pause(); this.isPaused = true; this.setStatus('Paused', false); }
+          if (this.isPaused) {
+            window.speechSynthesis.resume();
+            this.isPaused = false;
+            this.setStatus('Speaking (Native)...', true);
+          } else {
+            window.speechSynthesis.pause();
+            this.isPaused = true;
+            this.setStatus('Paused', false);
+          }
         }
       },
 
       play(customText = null) {
+        const hadNativeSpeaking = 'speechSynthesis' in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending);
         this.stop();
+        const sessionId = ++this.playSessionId;
         const text = customText || buildNativeAdvisoryScript(state.lang, activeVoiceTopic);
-        this.chunks = this.chunkText(text, 155);
+        this.chunks = this.chunkText(text);
         this.currentIdx = 0;
         this.isPlaying = true;
         this.isPaused = false;
@@ -1822,19 +1932,28 @@
         const useCloud = (this.mode === 'cloud') || (this.mode === 'auto' && !nativeVoice);
 
         if (useCloud) {
-          this.playCloudChunk(0);
+          // Start immediately inside click gesture to preserve browser audio autoplay permission
+          this.playCloudChunk(0, 0, sessionId);
         } else if (nativeVoice) {
-          this.playNativeChunk(0, nativeVoice);
+          if (hadNativeSpeaking) {
+            setTimeout(() => {
+              if (sessionId === this.playSessionId && this.isPlaying) this.playNativeChunk(0, nativeVoice, sessionId);
+            }, 60);
+          } else {
+            this.playNativeChunk(0, nativeVoice, sessionId);
+          }
         } else {
-          // Tier 3 Smart Fallback
-          this.playTier3EnglishFallback();
+          this.playTier3PhoneticFallback(sessionId);
         }
       },
 
-      // TIER 1: Native Web Speech API (strictly matched voice + Chrome keepalive)
-      playNativeChunk(idx, voiceObj) {
-        if (!this.isPlaying || idx >= this.chunks.length) {
-          this.stop();
+      // TIER 1: Native Web Speech API (strictly matched regional voice)
+      playNativeChunk(idx, voiceObj, sessionId) {
+        if (sessionId !== this.playSessionId || !this.isPlaying) return;
+        if (idx >= this.chunks.length) {
+          this.isPlaying = false;
+          this.clearTimers();
+          this.renderKaraokeTranscript(this.chunks, -1);
           this.setStatus('Completed', false);
           return;
         }
@@ -1844,11 +1963,12 @@
 
         const u = new SpeechSynthesisUtterance(this.chunks[idx]);
         u.voice = voiceObj;
-        u.lang = voiceObj.lang;
+        u.lang = voiceObj.lang || state.lang;
         u.rate = this.rate;
 
         if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
         this.keepAliveTimer = setInterval(() => {
+          if (sessionId !== this.playSessionId) { clearInterval(this.keepAliveTimer); return; }
           if (window.speechSynthesis.speaking && !this.isPaused) {
             window.speechSynthesis.pause();
             window.speechSynthesis.resume();
@@ -1856,76 +1976,319 @@
         }, 12000);
 
         u.onend = () => {
-          if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
-          if (this.isPlaying) this.playNativeChunk(idx + 1, voiceObj);
+          if (this.keepAliveTimer) { clearInterval(this.keepAliveTimer); this.keepAliveTimer = null; }
+          if (sessionId === this.playSessionId && this.isPlaying) {
+            this.playNativeChunk(idx + 1, voiceObj, sessionId);
+          }
         };
         u.onerror = () => {
-          if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
-          if (this.isPlaying) this.playCloudChunk(idx);
+          if (this.keepAliveTimer) { clearInterval(this.keepAliveTimer); this.keepAliveTimer = null; }
+          if (sessionId === this.playSessionId && this.isPlaying) {
+            this.playCloudChunk(idx, 0, sessionId);
+          }
         };
         window.speechSynthesis.speak(u);
       },
 
-      // TIER 2: Cloud Regional TTS Audio Engine (Works for ALL 8 Indian languages!)
-      playCloudChunk(idx, useSecondary = false) {
-        if (!this.isPlaying || idx >= this.chunks.length) {
-          this.stop();
+      getCloudEndpointUrl(endpointIndex, langShort, encodedQ) {
+        const endpoints = [
+          `https://clients5.google.com/translate_tts?ie=UTF-8&client=dict-chrome-ex&tl=${langShort}&q=${encodedQ}`,
+          `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${langShort}&q=${encodedQ}`,
+          `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${langShort}&q=${encodedQ}`
+        ];
+        return endpoints[endpointIndex % endpoints.length];
+      },
+
+      // Preload the next Cloud TTS chunk while the current one is playing to eliminate gaps
+      preloadNextCloudChunk(nextIdx, sessionId) {
+        if (sessionId !== this.playSessionId || !this.isPlaying || nextIdx >= this.chunks.length) return;
+        const langShort = state.lang.split('-')[0];
+        const url = this.getCloudEndpointUrl(this.preferredCloudEndpoint, langShort, encodeURIComponent(this.chunks[nextIdx]));
+        const nextAudio = new Audio();
+        nextAudio.preload = 'auto';
+        nextAudio.setAttribute('referrerpolicy', 'no-referrer');
+        nextAudio.referrerPolicy = 'no-referrer';
+        nextAudio.src = url;
+        nextAudio.load();
+        this.preloadedChunkIdx = nextIdx;
+        this.preloadedAudio = nextAudio;
+      },
+
+      // TIER 2: 3-Endpoint Cloud Regional TTS Waterfall with timeout, preloading & session guards
+      playCloudChunk(idx, attemptNum, sessionId) {
+        if (sessionId !== this.playSessionId || !this.isPlaying) return;
+        if (idx >= this.chunks.length) {
+          this.isPlaying = false;
+          this.clearTimers();
+          this.cleanupActiveAudio();
+          this.renderKaraokeTranscript(this.chunks, -1);
           this.setStatus('Completed', false);
           return;
         }
+
+        // Reuse preloaded Audio element if available for this chunk on primary attempt
+        let reusedPreload = null;
+        if (attemptNum === 0 && this.preloadedAudio && this.preloadedChunkIdx === idx) {
+          reusedPreload = this.preloadedAudio;
+          this.preloadedAudio = null;
+          this.preloadedChunkIdx = -1;
+        }
+
+        this.clearTimers();
+        this.cleanupActiveAudio();
+
         this.currentIdx = idx;
         this.renderKaraokeTranscript(this.chunks, idx);
         const langShort = state.lang.split('-')[0];
+        const endpointIdx = (this.preferredCloudEndpoint + attemptNum) % 3;
         this.setStatus(`Speaking (Cloud ${langShort.toUpperCase()})`, true);
 
         const q = encodeURIComponent(this.chunks[idx]);
-        const url = useSecondary
-          ? `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${langShort}&q=${q}`
-          : `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${langShort}&q=${q}`;
+        const url = this.getCloudEndpointUrl(endpointIdx, langShort, q);
 
-        const audio = new Audio();
+        const audio = reusedPreload || new Audio();
+        audio.preload = 'auto';
+        audio.setAttribute('referrerpolicy', 'no-referrer');
         audio.referrerPolicy = 'no-referrer';
-        audio.src = url;
-        audio.playbackRate = this.rate;
+        try {
+          audio.preservesPitch = true;
+          audio.mozPreservesPitch = true;
+          audio.webkitPreservesPitch = true;
+          audio.playbackRate = this.rate;
+        } catch (e) {}
         this.activeAudio = audio;
 
-        audio.onended = () => {
-          if (this.isPlaying) this.playCloudChunk(idx + 1, false);
-        };
-        audio.onerror = () => {
-          if (!this.isPlaying) return;
-          if (!useSecondary) {
-            this.playCloudChunk(idx, true);
+        let settled = false;
+        const failOver = () => {
+          if (settled || sessionId !== this.playSessionId || !this.isPlaying) return;
+          settled = true;
+          this.clearTimers();
+          this.cleanupActiveAudio();
+          if (attemptNum < 2) {
+            this.playCloudChunk(idx, attemptNum + 1, sessionId);
           } else {
-            this.playTier3EnglishFallback();
+            this.playTier3PhoneticFallback(sessionId);
           }
         };
-        audio.play().catch(() => {
-          if (!useSecondary) this.playCloudChunk(idx, true);
-          else this.playTier3EnglishFallback();
-        });
+
+        // Timeout guard: if an endpoint stalls > 6.5s without starting playback, fail over
+        this.chunkTimeoutTimer = setTimeout(() => {
+          if (!settled && audio.currentTime === 0) failOver();
+        }, 6500);
+
+        audio.onloadedmetadata = () => {
+          if (sessionId !== this.playSessionId) return;
+          try { audio.playbackRate = this.rate; } catch (e) {}
+        };
+
+        audio.onplaying = () => {
+          if (sessionId !== this.playSessionId) return;
+          if (this.chunkTimeoutTimer) { clearTimeout(this.chunkTimeoutTimer); this.chunkTimeoutTimer = null; }
+          this.preferredCloudEndpoint = endpointIdx;
+          try { audio.playbackRate = this.rate; } catch (e) {}
+          // Immediately preload the upcoming chunk so transitions are seamless
+          this.preloadNextCloudChunk(idx + 1, sessionId);
+        };
+
+        audio.onended = () => {
+          if (settled || sessionId !== this.playSessionId || !this.isPlaying) return;
+          settled = true;
+          this.clearTimers();
+          this.nextChunkTimer = setTimeout(() => {
+            if (sessionId === this.playSessionId && this.isPlaying) {
+              this.playCloudChunk(idx + 1, 0, sessionId);
+            }
+          }, 20);
+        };
+
+        audio.onerror = () => failOver();
+
+        if (!reusedPreload) {
+          audio.src = url;
+        }
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch((err) => {
+            // If blocked purely by autoplay policy, prompt user to press Play without blaming Cloud TTS
+            if (err && err.name === 'NotAllowedError') {
+              settled = true;
+              this.clearTimers();
+              this.isPlaying = false;
+              this.setStatus('Tap ▶ Play to start audio', false);
+              return;
+            }
+            failOver();
+          });
+        }
       },
 
-      // TIER 3: Smart Offline Fallback
-      playTier3EnglishFallback() {
-        const enText = buildNativeAdvisoryScript('en-IN', activeVoiceTopic);
-        const enVoice = this.findMatchingNativeVoice('en-IN') || this.voices[0];
-        this.setStatus('Offline Fallback (en-IN)', true);
-        showToast('Cloud TTS unreachable; playing English advisory with native captions.', 'info');
-        if ('speechSynthesis' in window) {
-          const u = new SpeechSynthesisUtterance(enText);
-          if (enVoice) u.voice = enVoice;
-          u.lang = 'en-IN';
-          u.rate = this.rate;
-          u.onend = () => this.setStatus('Completed', false);
-          window.speechSynthesis.speak(u);
+      // TIER 3: Offline / Firewall-Safe Phonetic Regional Speech via en-IN Voice
+      playTier3PhoneticFallback(sessionId) {
+        if (sessionId !== this.playSessionId || !this.isPlaying) return;
+        const phoneticText = buildPhoneticRegionalScript(state.lang, activeVoiceTopic);
+        const enVoice = this.findMatchingNativeVoice('en-IN') || this.voices.find(v => /^en/i.test(v.lang)) || this.voices[0];
+        const langShort = state.lang.split('-')[0].toUpperCase();
+        this.setStatus(`Phonetic ${langShort} (Offline Mode)`, true);
+        showToast(`Cloud TTS unavailable right now — playing phonetic ${langShort} voice with native captions.`, 'info');
+
+        if (!('speechSynthesis' in window)) {
+          this.isPlaying = false;
+          this.setStatus('Captions Only', false);
+          return;
         }
+
+        const pChunks = this.chunkText(phoneticText, 120, 600);
+        const speakIdx = (i) => {
+          if (sessionId !== this.playSessionId || !this.isPlaying) return;
+          if (i >= pChunks.length) {
+            this.isPlaying = false;
+            this.renderKaraokeTranscript(this.chunks, -1);
+            this.setStatus('Completed', false);
+            return;
+          }
+          // Keep native-script karaoke highlight advancing proportionally
+          const mappedIdx = Math.min(this.chunks.length - 1, Math.floor((i / pChunks.length) * this.chunks.length));
+          this.renderKaraokeTranscript(this.chunks, mappedIdx);
+
+          const u = new SpeechSynthesisUtterance(pChunks[i]);
+          if (enVoice) u.voice = enVoice;
+          u.lang = enVoice?.lang || 'en-IN';
+          u.rate = this.rate;
+          u.onend = () => speakIdx(i + 1);
+          u.onerror = () => {
+            if (sessionId === this.playSessionId) {
+              this.isPlaying = false;
+              this.setStatus('Ready', false);
+            }
+          };
+          window.speechSynthesis.speak(u);
+        };
+        speakIdx(0);
       }
     };
 
+    // Full month names & date connectors so TTS never reads "Dec" literally as "deck"
+    const SPOKEN_MONTHS = {
+      "en-IN": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+      "hi-IN": ["जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"],
+      "ml-IN": ["ജനുവരി", "ഫെബ്രുവരി", "മാർച്ച്", "ഏപ്രിൽ", "മേയ്", "ജൂൺ", "ജൂലൈ", "ഓഗസ്റ്റ്", "സെപ്റ്റംബർ", "ഒക്ടോബർ", "നവംബർ", "ഡിസംബർ"],
+      "ta-IN": ["ஜனவரி", "பிப்ரவரி", "மார்ச்", "ஏப்ரல்", "மே", "ஜூன்", "ஜூலை", "ஆகஸ்ட்", "செப்டம்பர்", "அக்டோபர்", "நவம்பர்", "டிசம்பர்"],
+      "te-IN": ["జనవరి", "ఫిబ్రవరి", "మార్చి", "ఏప్రిల్", "మే", "జూన్", "జూలై", "ఆగస్టు", "సెప్టెంబర్", "అక్టోబర్", "నవంబర్", "డిసెంబర్"],
+      "mr-IN": ["जानेवारी", "फेब्रुवारी", "मार्च", "एप्रिल", "मे", "जून", "जुलै", "ऑगस्ट", "सप्टेंबर", "ऑक्टोबर", "नोव्हेंबर", "डिसेंबर"],
+      "kn-IN": ["ಜನವರಿ", "ಫೆಬ್ರವರಿ", "ಮಾರ್ಚ್", "ಏಪ್ರಿಲ್", "ಮೇ", "ಜೂನ್", "ಜುಲೈ", "ಆಗಸ್ಟ್", "ಸೆಪ್ಟೆಂಬರ್", "ಅಕ್ಟೋಬರ್", "ನವೆಂಬರ್", "ಡಿಸೆಂಬರ್"],
+      "pa-IN": ["ਜਨਵਰੀ", "ਫਰਵਰੀ", "ਮਾਰਚ", "ਅਪ੍ਰੈਲ", "ਮਈ", "ਜੂਨ", "ਜੁਲਾਈ", "ਅਗਸਤ", "ਸਤੰਬਰ", "ਅਕਤੂਬਰ", "ਨਵੰਬਰ", "ਦਸੰਬਰ"]
+    };
+
+    const SPOKEN_RANGE_CONNECTOR = {
+      "en-IN": "to", "hi-IN": "से", "ml-IN": "മുതൽ", "ta-IN": "முதல்",
+      "te-IN": "నుండి", "mr-IN": "ते", "kn-IN": "ರಿಂದ", "pa-IN": "ਤੋਂ"
+    };
+
+    function formatSpokenDateRange(lang, phoneticOnly = false) {
+      const { startH, endH, harvestRange } = state.computed;
+      if (!startH || !endH) return expandSpeechAbbreviations(harvestRange || '');
+      const months = phoneticOnly ? SPOKEN_MONTHS["en-IN"] : (SPOKEN_MONTHS[lang] || SPOKEN_MONTHS["en-IN"]);
+      const conn = phoneticOnly ? "to" : (SPOKEN_RANGE_CONNECTOR[lang] || "to");
+      const d1 = `${startH.getDate()} ${months[startH.getMonth()]}`;
+      const d2 = `${endH.getDate()} ${months[endH.getMonth()]}`;
+      return `${d1} ${conn} ${d2}`;
+    }
+
+    function expandSpeechAbbreviations(text) {
+      return String(text || '')
+        .replace(/\bJan\b\.?/gi, 'January')
+        .replace(/\bFeb\b\.?/gi, 'February')
+        .replace(/\bMar\b\.?/gi, 'March')
+        .replace(/\bApr\b\.?/gi, 'April')
+        .replace(/\bJun\b\.?/gi, 'June')
+        .replace(/\bJul\b\.?/gi, 'July')
+        .replace(/\bAug\b\.?/gi, 'August')
+        .replace(/\bSept?\b\.?/gi, 'September')
+        .replace(/\bOct\b\.?/gi, 'October')
+        .replace(/\bNov\b\.?/gi, 'November')
+        .replace(/\bDec\b\.?/gi, 'December')
+        .replace(/\bhrs\b/gi, 'hours')
+        .replace(/\bhr\b/gi, 'hour')
+        .replace(/\bkg\b/gi, 'kilograms')
+        .replace(/\bqtl\b/gi, 'quintals')
+        .replace(/\s*\/\s*/g, ' ');
+    }
+
+    function buildPhoneticRegionalScript(lang, topic) {
+      const c = CROPS_DB[state.crop] || CROPS_DB.paddy;
+      const { bestMandi, st } = state.computed;
+      const harvestSpoken = formatSpokenDateRange(lang, true);
+      const waitSpoken = expandSpeechAbbreviations(bestMandi.wait);
+      const cropSpoken = expandSpeechAbbreviations(c.name);
+      const d = state.selectedDistrict, s = state.selectedState;
+      const urea = Math.round(c.urea * state.area), dap = Math.round(c.dap * state.area);
+
+      if (topic === 'page') {
+        const viewMap = { dashboard: 'full', gis: 'weather', mandi: 'mandi', advisory: 'icar' };
+        topic = viewMap[state.activeView] || 'full';
+      }
+      if (lang === 'en-IN') return buildNativeAdvisoryScript('en-IN', topic);
+
+      const phonetic = {
+        "hi-IN": {
+          full: `${d}, ${s} ke liye KrishiSync salaah. ${cropSpoken} ki sarvottam katai avadhi ${harvestSpoken} hai. Taapmaan ${st.temp} degree aur varsha sambhavna ${st.rain} pratishat hai. Pramukh mandi ${bestMandi.name} mein bhaav ${bestMandi.price} rupaye prati quintal hai. ${urea} kilo urea aur ${dap} kilo D A P ka prayog karein.`,
+          harvest: `${d} mein ${cropSpoken} ki sarvottam katai avadhi ${harvestSpoken} hai.`,
+          weather: `${d} mausam chetavni. Taapmaan ${st.temp} degree aur varsha sambhavna ${st.rain} pratishat hai.`,
+          mandi: `${bestMandi.name} mein bhaav ${bestMandi.price} rupaye prati quintal aur pratiksha samay ${waitSpoken} hai.`,
+          icar: `I C A R salaah. ${state.area} acre ke liye ${urea} kilo urea aur ${dap} kilo D A P daalein.`
+        },
+        "ml-IN": {
+          full: `${d}, ${s} jillaykkulla KrishiSync upadesham. ${cropSpoken} vilaveduppinu anuyojyamaaya samayam ${harvestSpoken} aanu. Taapanila ${st.temp} degree, mazha saadhyatha ${st.rain} shathamaanam aanu. Mikacha mandi ${bestMandi.name}, vila quintalinu ${bestMandi.price} roopa. ${urea} kilo urea, ${dap} kilo D A P nalkuka.`,
+          harvest: `${d} jillayil ${cropSpoken} vilaveduppinu anuyojyamaaya samayam ${harvestSpoken} aanu.`,
+          weather: `${d} kaalavastha munnariyippu. Taapanila ${st.temp} degree, mazha saadhyatha ${st.rain} shathamaanam.`,
+          mandi: `${bestMandi.name} il quintalinu ${bestMandi.price} roopa aanu vila.`,
+          icar: `I C A R valaprayogam. ${state.area} acre inu ${urea} kilo urea, ${dap} kilo D A P upayogikkuka.`
+        },
+        "ta-IN": {
+          full: `${d}, ${s} maavattathirkaana KrishiSync aalosanai. ${cropSpoken} aruvadai kaalam ${harvestSpoken}. Veppanilai ${st.temp} degree, mazhai vaaippu ${st.rain} sadhaveetham. Sirandha sandhai ${bestMandi.name}, vilai quintalukku ${bestMandi.price} roobai. ${urea} kilo urea matrum ${dap} kilo D A P idavum.`,
+          harvest: `${d} maavattathil ${cropSpoken} aruvadai kaalam ${harvestSpoken}.`,
+          weather: `${d} vaanilai arivippu. Veppanilai ${st.temp} degree, mazhai vaaippu ${st.rain} sadhaveetham.`,
+          mandi: `${bestMandi.name} vilai quintalukku ${bestMandi.price} roobai.`,
+          icar: `I C A R ura aalosanai. ${state.area} acre ukku ${urea} kilo urea matrum ${dap} kilo D A P idavum.`
+        },
+        "te-IN": {
+          full: `${d}, ${s} jillaku KrishiSync salaha. ${cropSpoken} kotha samayam ${harvestSpoken}. Ushnogratha ${st.temp} degrees, varsham avakasham ${st.rain} shaatham. Uthama mandi ${bestMandi.name}, dhara quintalku ${bestMandi.price} roopayalu. ${urea} kilola urea mariyu ${dap} kilola D A P vaadandi.`,
+          harvest: `${d} lo ${cropSpoken} kothaku uthama samayam ${harvestSpoken}.`,
+          weather: `${d} vaathaavarana hecharika. Ushnogratha ${st.temp} degrees, varsham avakasham ${st.rain} shaatham.`,
+          mandi: `${bestMandi.name} lo quintalku ${bestMandi.price} roopayalu.`,
+          icar: `I C A R eruvula salaha. ${state.area} ekaralaku ${urea} kilola urea mariyu ${dap} kilola D A P veyandi.`
+        },
+        "mr-IN": {
+          full: `${d}, ${s} saathi KrishiSync salla. ${cropSpoken} kaapni kaalavadhi ${harvestSpoken} aahe. Taapmaan ${st.temp} ansh aani paavsaachi shakyata ${st.rain} takke aahe. Sarvottam bazaar ${bestMandi.name}, dar ${bestMandi.price} rupaye prati quintal. ${urea} kilo urea aani ${dap} kilo D A P vaapara.`,
+          harvest: `${d} madhye ${cropSpoken} kaapni saathi sarvottam vel ${harvestSpoken} aahe.`,
+          weather: `${d} havaamaan soochna. Taapmaan ${st.temp} ansh, paaus ${st.rain} takke.`,
+          mandi: `${bestMandi.name} madhye dar ${bestMandi.price} rupaye prati quintal aahe.`,
+          icar: `I C A R khat salla. ${state.area} acre saathi ${urea} kilo urea aani ${dap} kilo D A P dya.`
+        },
+        "kn-IN": {
+          full: `${d}, ${s} jillege KrishiSync salahe. ${cropSpoken} koylu samaya ${harvestSpoken}. Taapamaana ${st.temp} degree, male saadhyathe ${st.rain} shekada. Uttama mandi ${bestMandi.name}, dara quintalge ${bestMandi.price} roopayi. ${urea} kilo urea mattu ${dap} kilo D A P balasi.`,
+          harvest: `${d} nalli ${cropSpoken} koylige uttama samaya ${harvestSpoken}.`,
+          weather: `${d} havaamaana echarike. Taapamaana ${st.temp} degree, male ${st.rain} shekada.`,
+          mandi: `${bestMandi.name} nalli quintalge ${bestMandi.price} roopayi.`,
+          icar: `I C A R gobbara salahe. ${state.area} acre ge ${urea} kilo urea mattu ${dap} kilo D A P needi.`
+        },
+        "pa-IN": {
+          full: `${d}, ${s} layi KrishiSync salaah. ${cropSpoken} di vaadhi da samaan ${harvestSpoken} hai. Taapmaan ${st.temp} degree ate meenh di sambhavna ${st.rain} pratishat hai. Sab ton vadhia mandi ${bestMandi.name}, bhaa ${bestMandi.price} rupaye prati quintal. ${urea} kilo urea ate ${dap} kilo D A P varto.`,
+          harvest: `${d} vich ${cropSpoken} di vaadhi da sab ton vadhia samaan ${harvestSpoken} hai.`,
+          weather: `${d} mausam chetavni. Taapmaan ${st.temp} degree, meenh ${st.rain} pratishat.`,
+          mandi: `${bestMandi.name} vich bhaa ${bestMandi.price} rupaye prati quintal hai.`,
+          icar: `I C A R khaad salaah. ${state.area} acre layi ${urea} kilo urea ate ${dap} kilo D A P paao.`
+        }
+      };
+      return (phonetic[lang] || phonetic["hi-IN"])[topic] || buildNativeAdvisoryScript('en-IN', topic);
+    }
+
     function buildNativeAdvisoryScript(lang, topic) {
       const c = CROPS_DB[state.crop] || CROPS_DB.paddy;
-      const { harvestRange, bestMandi, st } = state.computed;
+      const { bestMandi, st } = state.computed;
+      const harvestSpoken = formatSpokenDateRange(lang, false);
+      const waitSpoken = expandSpeechAbbreviations(bestMandi.wait);
+      const cropSpoken = expandSpeechAbbreviations(c.name);
       const d = state.selectedDistrict, s = state.selectedState;
       const urea = Math.round(c.urea * state.area), dap = Math.round(c.dap * state.area);
 
@@ -1936,57 +2299,57 @@
 
       const scripts = {
         "en-IN": {
-          full: `KrishiSync Official Advisory for ${d}, ${s}. For ${c.name}, the optimal harvest window is ${harvestRange}. Current weather is ${st.temp} degrees Celsius with ${st.rain} percent rain probability. Top mandi is ${bestMandi.name} at ${bestMandi.price} rupees per quintal with ${bestMandi.wait} wait. Apply ${urea} kilograms Urea and ${dap} kilograms DAP.`,
-          harvest: `Optimal harvest window for ${c.name} in ${d} is ${harvestRange}. Current crop readiness is ${state.computed.readiness} percent.`,
+          full: `KrishiSync Official Advisory for ${d}, ${s}. For ${cropSpoken}, the optimal harvest window is ${harvestSpoken}. Current weather is ${st.temp} degrees Celsius with ${st.rain} percent rain probability. Top mandi is ${bestMandi.name} at ${bestMandi.price} rupees per quintal with ${waitSpoken} wait. Apply ${urea} kilograms Urea and ${dap} kilograms DAP.`,
+          harvest: `Optimal harvest window for ${cropSpoken} in ${d} is ${harvestSpoken}. Current crop readiness is ${state.computed.readiness} percent.`,
           weather: `IMD Weather Alert for ${d}, ${s}. Temperature is ${st.temp} degrees Celsius with ${st.rain} percent rain probability.`,
-          mandi: `Best mandi rate near ${d} is ${bestMandi.name} at ${bestMandi.price} rupees per quintal, with ${bestMandi.slots} slots open and ${bestMandi.wait} wait.`,
-          icar: `ICAR Soil Advisory for ${d}. Soil is ${st.soil}, pH ${st.ph}. For ${state.area} acres of ${c.name}, apply ${urea} kg Urea and ${dap} kg DAP.`
+          mandi: `Best mandi rate near ${d} is ${bestMandi.name} at ${bestMandi.price} rupees per quintal, with ${bestMandi.slots} slots open and ${waitSpoken} wait.`,
+          icar: `ICAR Soil Advisory for ${d}. Soil is ${st.soil}, pH ${st.ph}. For ${state.area} acres of ${cropSpoken}, apply ${urea} kilograms Urea and ${dap} kilograms DAP.`
         },
         "hi-IN": {
-          full: `${d}, ${s} के लिए कृषिसिंक सलाह। ${c.name} की सर्वोत्तम कटाई अवधि ${harvestRange} है। तापमान ${st.temp} डिग्री और वर्षा संभावना ${st.rain} प्रतिशत है। प्रमुख मंडी ${bestMandi.name} में भाव ${bestMandi.price} रुपये प्रति क्विंटल है। ${urea} किलो यूरिया और ${dap} किलो डीएपी का प्रयोग करें।`,
-          harvest: `${d} में ${c.name} की सर्वोत्तम कटाई अवधि ${harvestRange} है।`,
+          full: `${d}, ${s} के लिए कृषिसिंक सलाह। ${cropSpoken} की सर्वोत्तम कटाई अवधि ${harvestSpoken} है। तापमान ${st.temp} डिग्री और वर्षा संभावना ${st.rain} प्रतिशत है। प्रमुख मंडी ${bestMandi.name} में भाव ${bestMandi.price} रुपये प्रति क्विंटल है। ${urea} किलो यूरिया और ${dap} किलो डीएपी का प्रयोग करें।`,
+          harvest: `${d} में ${cropSpoken} की सर्वोत्तम कटाई अवधि ${harvestSpoken} है।`,
           weather: `${d} मौसम चेतावनी। तापमान ${st.temp} डिग्री और वर्षा संभावना ${st.rain} प्रतिशत है।`,
-          mandi: `${bestMandi.name} में भाव ${bestMandi.price} रुपये प्रति क्विंटल और प्रतीक्षा समय ${bestMandi.wait} है।`,
+          mandi: `${bestMandi.name} में भाव ${bestMandi.price} रुपये प्रति क्विंटल और प्रतीक्षा समय ${waitSpoken} है।`,
           icar: `ICAR सलाह। ${state.area} एकड़ के लिए ${urea} किलो यूरिया और ${dap} किलो डीएपी डालें।`
         },
         "ml-IN": {
-          full: `${d}, ${s} ജില്ലയ്ക്കുള്ള കൃഷിസിങ്ക് ഉപദേശം. ${c.name} വിളവെടുപ്പിന് അനുയോജ്യമായ സമയം ${harvestRange} ആണ്. താപനില ${st.temp} ഡിഗ്രിയും മഴ സാധ്യത ${st.rain} ശതമാനവുമാണ്. മികച്ച മണ്ടി ${bestMandi.name}, വില ക്വിന്റലിന് ${bestMandi.price} രൂപ. ${urea} കിലോ യൂറിയയും ${dap} കിലോ ഡി.എ.പിയും നൽകുക.`,
-          harvest: `${d} ജില്ലയിൽ ${c.name} വിളവെടുപ്പിന് അനുയോജ്യമായ സമയം ${harvestRange} ആണ്.`,
+          full: `${d}, ${s} ജില്ലയ്ക്കുള്ള കൃഷിസിങ്ക് ഉപദേശം. ${cropSpoken} വിളവെടുപ്പിന് അനുയോജ്യമായ സമയം ${harvestSpoken} വരെയാണ്. താപനില ${st.temp} ഡിഗ്രിയും മഴ സാധ്യത ${st.rain} ശതമാനവുമാണ്. മികച്ച മണ്ടി ${bestMandi.name}, വില ക്വിന്റലിന് ${bestMandi.price} രൂപ. ${urea} കിലോ യൂറിയയും ${dap} കിലോ ഡി.എ.പിയും നൽകുക.`,
+          harvest: `${d} ജില്ലയിൽ ${cropSpoken} വിളവെടുപ്പിന് അനുയോജ്യമായ സമയം ${harvestSpoken} വരെയാണ്.`,
           weather: `${d} കാലാവസ്ഥാ മുന്നറിയിപ്പ്. താപനില ${st.temp} ഡിഗ്രി, മഴ സാധ്യത ${st.rain} ശതമാനം.`,
           mandi: `${bestMandi.name}-ൽ ക്വിന്റലിന് ${bestMandi.price} രൂപയാണ് വില.`,
           icar: `ICAR വളപ്രയോഗം. ${state.area} ഏക്കറിന് ${urea} കിലോ യൂറിയയും ${dap} കിലോ ഡി.എ.പിയും ഉപയോഗിക്കുക.`
         },
         "ta-IN": {
-          full: `${d}, ${s} மாவட்டத்திற்கான கிருஷிசிங்க் ஆலோசனை. ${c.name} அறுவடை காலம் ${harvestRange}. வெப்பநிலை ${st.temp} டிகிரி, மழை வாய்ப்பு ${st.rain} சதவீதம். சிறந்த சந்தை ${bestMandi.name}, விலை குவிண்டாலுக்கு ${bestMandi.price} ரூபாய். ${urea} கிலோ யூரியா மற்றும் ${dap} கிலோ டிஏபி இடவும்.`,
-          harvest: `${d} மாவட்டத்தில் ${c.name} அறுவடைக்கு சிறந்த காலம் ${harvestRange}.`,
+          full: `${d}, ${s} மாவட்டத்திற்கான கிருஷிசிங்க் ஆலோசனை. ${cropSpoken} அறுவடை காலம் ${harvestSpoken} வரை. வெப்பநிலை ${st.temp} டிகிரி, மழை வாய்ப்பு ${st.rain} சதவீதம். சிறந்த சந்தை ${bestMandi.name}, விலை குவிண்டாலுக்கு ${bestMandi.price} ரூபாய். ${urea} கிலோ யூரியா மற்றும் ${dap} கிலோ டிஏபி இடவும்.`,
+          harvest: `${d} மாவட்டத்தில் ${cropSpoken} அறுவடைக்கு சிறந்த காலம் ${harvestSpoken} வரை.`,
           weather: `${d} வானிலை அறிவிப்பு. வெப்பநிலை ${st.temp} டிகிரி, மழை வாய்ப்பு ${st.rain} சதவீதம்.`,
           mandi: `${bestMandi.name} விலை குவிண்டாலுக்கு ${bestMandi.price} ரூபாய்.`,
           icar: `ICAR உர ஆலோசனை. ${state.area} ஏக்கருக்கு ${urea} கிலோ யூரியா மற்றும் ${dap} கிலோ டிஏபி இடவும்.`
         },
         "te-IN": {
-          full: `${d}, ${s} జిల్లాకు కృషిసింక్ సలహా. ${c.name} కోత సమయం ${harvestRange}. ఉష్ణోగ్రత ${st.temp} డిగ్రీలు, వర్షం అవకాశం ${st.rain} శాతం. ఉత్తమ మండి ${bestMandi.name}, ధర క్వింటాల్‌కు ${bestMandi.price} రూపాయలు. ${urea} కిలోల యూరియా మరియు ${dap} కిలోల డిఏపి వాడండి.`,
-          harvest: `${d} లో ${c.name} కోతకు ఉత్తమ సమయం ${harvestRange}.`,
+          full: `${d}, ${s} జిల్లాకు కృషిసింక్ సలహా. ${cropSpoken} కోత సమయం ${harvestSpoken} వరకు. ఉష్ణోగ్రత ${st.temp} డిగ్రీలు, వర్షం అవకాశం ${st.rain} శాతం. ఉత్తమ మండి ${bestMandi.name}, ధర క్వింటాల్‌కు ${bestMandi.price} రూపాయలు. ${urea} కిలోల యూరియా మరియు ${dap} కిలోల డిఏపి వాడండి.`,
+          harvest: `${d} లో ${cropSpoken} కోతకు ఉత్తమ సమయం ${harvestSpoken} వరకు.`,
           weather: `${d} వాతావరణ హెచ్చరిక. ఉష్ణోగ్రత ${st.temp} డిగ్రీలు, వర్షం ${st.rain} శాతం.`,
           mandi: `${bestMandi.name} లో క్వింటాల్‌కు ${bestMandi.price} రూపాయలు.`,
           icar: `ICAR ఎరువుల సలహా. ${state.area} ఎకరాలకు ${urea} కిలోల యూరియా మరియు ${dap} కిలోల డిఏపి వేయండి.`
         },
         "mr-IN": {
-          full: `${d}, ${s} साठी कृषीसिंक सल्ला. ${c.name} कापणी कालावधी ${harvestRange} आहे. तापमान ${st.temp} अंश आणि पावसाची शक्यता ${st.rain} टक्के आहे. सर्वोत्तम बाजार ${bestMandi.name}, दर ${bestMandi.price} रुपये प्रति क्विंटल. ${urea} किलो युरिया आणि ${dap} किलो डीएपी वापरा.`,
-          harvest: `${d} मध्ये ${c.name} कापणीसाठी सर्वोत्तम वेळ ${harvestRange} आहे.`,
+          full: `${d}, ${s} साठी कृषीसिंक सल्ला. ${cropSpoken} कापणी कालावधी ${harvestSpoken} आहे. तापमान ${st.temp} अंश आणि पावसाची शक्यता ${st.rain} टक्के आहे. सर्वोत्तम बाजार ${bestMandi.name}, दर ${bestMandi.price} रुपये प्रति क्विंटल. ${urea} किलो युरिया आणि ${dap} किलो डीएपी वापरा.`,
+          harvest: `${d} मध्ये ${cropSpoken} कापणीसाठी सर्वोत्तम वेळ ${harvestSpoken} आहे.`,
           weather: `${d} हवामान सूचना. तापमान ${st.temp} अंश, पाऊस ${st.rain} टक्के.`,
           mandi: `${bestMandi.name} मध्ये दर ${bestMandi.price} रुपये प्रति क्विंटल आहे.`,
           icar: `ICAR खत सल्ला. ${state.area} एकरसाठी ${urea} किलो युरिया आणि ${dap} किलो डीएपी द्या.`
         },
         "kn-IN": {
-          full: `${d}, ${s} ಜಿಲ್ಲೆಗೆ ಕೃಷಿಸಿಂಕ್ ಸಲಹೆ. ${c.name} ಕೊಯ್ಲು ಸಮಯ ${harvestRange}. ತಾಪಮಾನ ${st.temp} ಡಿಗ್ರಿ, ಮಳೆ ಸಾಧ್ಯತೆ ${st.rain} ಶೇಕಡಾ. ಉತ್ತಮ ಮಂಡಿ ${bestMandi.name}, ದರ ಕ್ವಿಂಟಲ್‌ಗೆ ${bestMandi.price} ರೂಪಾಯಿ. ${urea} ಕೆಜಿ ಯೂರಿಯಾ ಮತ್ತು ${dap} ಕೆಜಿ ಡಿಎಪಿ ಬಳಸಿ.`,
-          harvest: `${d} ನಲ್ಲಿ ${c.name} ಕೊಯ್ಲಿಗೆ ಉತ್ತಮ ಸಮಯ ${harvestRange}.`,
+          full: `${d}, ${s} ಜಿಲ್ಲೆಗೆ ಕೃಷಿಸಿಂಕ್ ಸಲಹೆ. ${cropSpoken} ಕೊಯ್ಲು ಸಮಯ ${harvestSpoken}. ತಾಪಮಾನ ${st.temp} ಡಿಗ್ರಿ, ಮಳೆ ಸಾಧ್ಯತೆ ${st.rain} ಶೇಕಡಾ. ಉತ್ತಮ ಮಂಡಿ ${bestMandi.name}, ದರ ಕ್ವಿಂಟಲ್‌ಗೆ ${bestMandi.price} ರೂಪಾಯಿ. ${urea} ಕೆಜಿ ಯೂರಿಯಾ ಮತ್ತು ${dap} ಕೆಜಿ ಡಿಎಪಿ ಬಳಸಿ.`,
+          harvest: `${d} ನಲ್ಲಿ ${cropSpoken} ಕೊಯ್ಲಿಗೆ ಉತ್ತಮ ಸಮಯ ${harvestSpoken}.`,
           weather: `${d} ಹವಾಮಾನ ಎಚ್ಚರಿಕೆ. ತಾಪಮಾನ ${st.temp} ಡಿಗ್ರಿ, ಮಳೆ ${st.rain} ಶೇಕಡಾ.`,
           mandi: `${bestMandi.name} ನಲ್ಲಿ ಕ್ವಿಂಟಲ್‌ಗೆ ${bestMandi.price} ರೂಪಾಯಿ.`,
           icar: `ICAR ಗೊಬ್ಬರ ಸಲಹೆ. ${state.area} ಎಕರೆಗೆ ${urea} ಕೆಜಿ ಯೂರಿಯಾ ಮತ್ತು ${dap} ಕೆಜಿ ಡಿಎಪಿ ನೀಡಿ.`
         },
         "pa-IN": {
-          full: `${d}, ${s} ਲਈ ਕ੍ਰਿਸ਼ੀਸਿੰਕ ਸਲਾਹ। ${c.name} ਦੀ ਵਾਢੀ ਦਾ ਸਮਾਂ ${harvestRange} ਹੈ। ਤਾਪਮਾਨ ${st.temp} ਡਿਗਰੀ ਅਤੇ ਮੀਂਹ ਦੀ ਸੰਭਾਵਨਾ ${st.rain} ਪ੍ਰਤੀਸ਼ਤ ਹੈ। ਸਭ ਤੋਂ ਵਧੀਆ ਮੰਡੀ ${bestMandi.name}, ਭਾਅ ${bestMandi.price} ਰੁਪਏ ਪ੍ਰਤੀ ਕੁਇੰਟਲ। ${urea} ਕਿਲੋ ਯੂਰੀਆ ਅਤੇ ${dap} ਕਿਲੋ ਡੀਏਪੀ ਵਰਤੋ।`,
-          harvest: `${d} ਵਿੱਚ ${c.name} ਦੀ ਵਾਢੀ ਦਾ ਸਭ ਤੋਂ ਵਧੀਆ ਸਮਾਂ ${harvestRange} ਹੈ।`,
+          full: `${d}, ${s} ਲਈ ਕ੍ਰਿਸ਼ੀਸਿੰਕ ਸਲਾਹ। ${cropSpoken} ਦੀ ਵਾਢੀ ਦਾ ਸਮਾਂ ${harvestSpoken} ਹੈ। ਤਾਪਮਾਨ ${st.temp} ਡਿਗਰੀ ਅਤੇ ਮੀਂਹ ਦੀ ਸੰਭਾਵਨਾ ${st.rain} ਪ੍ਰਤੀਸ਼ਤ ਹੈ। ਸਭ ਤੋਂ ਵਧੀਆ ਮੰਡੀ ${bestMandi.name}, ਭਾਅ ${bestMandi.price} ਰੁਪਏ ਪ੍ਰਤੀ ਕੁਇੰਟਲ। ${urea} ਕਿਲੋ ਯੂਰੀਆ ਅਤੇ ${dap} ਕਿਲੋ ਡੀਏਪੀ ਵਰਤੋ।`,
+          harvest: `${d} ਵਿੱਚ ${cropSpoken} ਦੀ ਵਾਢੀ ਦਾ ਸਭ ਤੋਂ ਵਧੀਆ ਸਮਾਂ ${harvestSpoken} ਹੈ।`,
           weather: `${d} ਮੌਸਮ ਚੇਤਾਵਨੀ। ਤਾਪਮਾਨ ${st.temp} ਡਿਗਰੀ, ਮੀਂਹ ${st.rain} ਪ੍ਰਤੀਸ਼ਤ।`,
           mandi: `${bestMandi.name} ਵਿੱਚ ਭਾਅ ${bestMandi.price} ਰੁਪਏ ਪ੍ਰਤੀ ਕੁਇੰਟਲ ਹੈ।`,
           icar: `ICAR ਖਾਦ ਸਲਾਹ। ${state.area} ਏਕੜ ਲਈ ${urea} ਕਿਲੋ ਯੂਰੀਆ ਅਤੇ ${dap} ਕਿਲੋ ਡੀਏਪੀ ਪਾਓ।`
@@ -2024,7 +2387,10 @@
     }
     function setVoiceRate(r) {
       KrishiVoiceEngine.rate = r;
-      [0.75, 1, 1.25].forEach(val => {
+      if (KrishiVoiceEngine.activeAudio) {
+        try { KrishiVoiceEngine.activeAudio.playbackRate = r; } catch (e) {}
+      }
+      [0.85, 1, 1.15, 1.35, 1.5].forEach(val => {
         const b = document.getElementById(`vrate-${val}`);
         if (!b) return;
         b.className = val === r
@@ -2034,16 +2400,17 @@
     }
     function refreshVoiceTranscript() {
       const text = buildNativeAdvisoryScript(state.lang, activeVoiceTopic);
-      const chunks = KrishiVoiceEngine.chunkText(text, 155);
+      const chunks = KrishiVoiceEngine.chunkText(text);
       KrishiVoiceEngine.renderKaraokeTranscript(chunks, -1);
     }
     function speakCardTopic(topic) {
       openVoiceDrawer(topic);
-      setTimeout(() => KrishiVoiceEngine.play(), 120);
+      // Play synchronously inside user click so browsers never block audio autoplay
+      KrishiVoiceEngine.play();
     }
     function readCurrentPageAloud() {
       openVoiceDrawer('page');
-      setTimeout(() => KrishiVoiceEngine.play(), 120);
+      KrishiVoiceEngine.play();
     }
 
     function executeVoiceIntent(intent) {
